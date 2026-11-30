@@ -1,6 +1,6 @@
 //! Reads published app artifacts for pinned artifact imports.
 //!
-//! `import "./asset/artifact.json" id "<artifact id>";` makes a published app available to the
+//! `import "./asset/artifact.json" with id "<artifact id>";` makes a published app available to the
 //! importing module without its source. The artifact is checked against its pin and then described
 //! as declaration-only Argent source: its states, actor enums, exported actors (no entries) and its
 //! app. That source goes through the same lexer, parser and name resolution as every other module,
@@ -12,7 +12,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::artifact::Artifact;
-use crate::compiler::model::link::linked_field_decl;
+use crate::compiler::model::link::{linked_field_decl, published_actor_enums};
 use crate::compiler::naming::is_identifier;
 use crate::compiler::syntax::FieldDecl;
 use crate::error::{ArgentError, Result};
@@ -41,7 +41,7 @@ pub(super) fn check_pin(path: &Path, artifact: &Artifact, pin: Option<&str>) -> 
         None => Err(ArgentError::at(
             path,
             format!(
-                "artifact import of app `{}` has no pinned id; after reviewing the artifact, write `import \"...\" id \"{}\";`",
+                "artifact import of app `{}` has no pinned id; after reviewing the artifact, write `import \"...\" with id \"{}\";`",
                 artifact.app, artifact.id
             ),
         )),
@@ -93,9 +93,9 @@ pub(super) fn declaration_source(path: &Path, artifact: &Artifact) -> Result<Str
         source.push_str("}\n");
     }
 
-    for item in &argent.actor_enums {
+    for (item, variants) in published_actor_enums(artifact) {
         writeln!(source, "actor enum {} {{", name(&item.name)?).unwrap();
-        for variant in &item.variants {
+        for variant in variants {
             writeln!(source, "    {};", name(variant)?).unwrap();
         }
         source.push_str("}\n");

@@ -1990,7 +1990,7 @@ fn artifact_backed_import_links_a_published_app_without_its_source() {
     // From here on, the asset app exists only as its published artifact.
     std::fs::remove_file(temp.join("asset.ag")).expect("asset source removed");
     std::fs::remove_dir_all(temp.join("asset/sil")).expect("asset Sil removed");
-    let import = format!(r#"import "./asset/artifact.json" id "{}";"#, published.id);
+    let import = format!(r#"import "./asset/artifact.json" with id "{}";"#, published.id);
     std::fs::write(temp.join("controller.ag"), published_asset_controller(&import)).expect("controller written");
     let out_dir = temp.join("build");
     let compiled =
@@ -2013,6 +2013,50 @@ fn artifact_backed_import_links_a_published_app_without_its_source() {
 }
 
 #[test]
+fn artifact_backed_import_accepts_compiler_assigned_state_names() {
+    let temp = tempfile::tempdir().expect("temporary source directory created");
+    let root = temp.path();
+    std::fs::write(root.join("types.ag"), "state S { int n; }").expect("type source written");
+    std::fs::write(
+        root.join("asset.ag"),
+        r#"
+        import "./types.ag" as types;
+        actor Asset owns types::S { entry hold(int S) emits none { require(n >= S); } }
+        app AssetApp { actor Asset; }
+        "#,
+    )
+    .expect("asset source written");
+    let published = build_file(root.join("asset.ag"), root.join("published")).expect("asset compiles");
+    // The local `S` forces the imported type to get a compiler-assigned name.
+    assert_eq!(published.argent.actors[0].state, "gen__module__1__S");
+
+    let build = |name: &str, import: &str| {
+        let path = root.join(format!("{name}.ag"));
+        std::fs::write(
+            &path,
+            format!(
+                r#"
+                {import}
+                state ControllerState {{ cov_id remote; }}
+                actor Controller owns ControllerState {{
+                    entry check()
+                    observes asset by self.remote {{ inputs {{ observed: dependency::AssetApp::Asset, }} }}
+                    emits none {{ require(asset.inputs.observed.n >= 0); }}
+                }}
+                app ControllerApp {{ actor Controller; }}
+                "#
+            ),
+        )
+        .expect("controller source written");
+        build_file_app_bundle(path, "ControllerApp", root.join(name)).expect("controller compiles")
+    };
+    let from_source = build("source_consumer", r#"import "./asset.ag" as dependency;"#);
+    let import = format!(r#"import "./published/artifact.json" with id "{}" as dependency;"#, published.id);
+    let from_artifact = build("artifact_consumer", &import);
+    assert_eq!(from_artifact.primary().id, from_source.primary().id);
+}
+
+#[test]
 fn artifact_backed_import_requires_the_pinned_artifact_id() {
     let temp = published_asset_dir("pin");
     std::fs::write(temp.join("asset.ag"), PUBLISHED_ASSET_APP).expect("asset source written");
@@ -2029,19 +2073,19 @@ fn artifact_backed_import_requires_the_pinned_artifact_id() {
         build_file_app_bundle(&source, "ControllerApp", temp.join(format!("{name}_build")))
     };
 
-    let err = build("forged", &format!(r#"import "./other/artifact.json" id "{}";"#, published.id))
+    let err = build("forged", &format!(r#"import "./other/artifact.json" with id "{}";"#, published.id))
         .expect_err("an artifact with another id is rejected");
     assert!(err.to_string().contains(&format!("has id {}, the import pins {}", other.id, published.id)), "unexpected error: {err}");
 
     let err = build("unpinned", r#"import "./asset/artifact.json";"#).expect_err("an unpinned artifact import is rejected");
     assert!(err.to_string().contains("has no pinned id"), "unexpected error: {err}");
-    assert!(err.to_string().contains(&published.id), "the error names the artifact id to review: {err}");
+    assert!(err.to_string().contains(&format!("with id \"{}\"", published.id)), "the error shows how to pin the reviewed id: {err}");
 
-    let err = build("source_pin", &format!(r#"import "./asset.ag" id "{}";"#, published.id))
+    let err = build("source_pin", &format!(r#"import "./asset.ag" with id "{}";"#, published.id))
         .expect_err("an id pin on a source import is rejected");
     assert!(err.to_string().contains("applies only to a published app artifact"), "unexpected error: {err}");
 
-    let err = build("std_pin", r#"import "std::core" id "00";"#).expect_err("an id pin on a standard module is rejected");
+    let err = build("std_pin", r#"import "std::core" with id "00";"#).expect_err("an id pin on a standard module is rejected");
     assert!(err.to_string().contains("applies only to a published app artifact"), "unexpected error: {err}");
 
     let artifact_json = std::fs::read_to_string(temp.join("asset/artifact.json")).expect("artifact read");
@@ -2049,7 +2093,7 @@ fn artifact_backed_import_requires_the_pinned_artifact_id() {
     assert_ne!(tampered, artifact_json);
     std::fs::create_dir_all(temp.join("tampered")).expect("tampered dir created");
     std::fs::write(temp.join("tampered/artifact.json"), tampered).expect("tampered artifact written");
-    let err = build("tampered", &format!(r#"import "./tampered/artifact.json" id "{}";"#, published.id))
+    let err = build("tampered", &format!(r#"import "./tampered/artifact.json" with id "{}";"#, published.id))
         .expect_err("an inconsistent artifact is rejected");
     assert!(err.to_string().contains("invalid app artifact"), "unexpected error: {err}");
 
@@ -2136,7 +2180,7 @@ app ControllerApp {{
         build_file_app_bundle(&source, "ControllerApp", temp.join(format!("{name}_build")))
     };
     let from_source = build("from_source", r#"import "./child.ag";"#).expect("source-backed import compiles");
-    let from_artifact = build("from_artifact", &format!(r#"import "./child/artifact.json" id "{}";"#, published.id))
+    let from_artifact = build("from_artifact", &format!(r#"import "./child/artifact.json" with id "{}";"#, published.id))
         .expect("artifact-backed import compiles");
 
     assert_eq!(from_artifact.primary().id, from_source.primary().id);
@@ -2153,7 +2197,7 @@ fn artifact_backed_import_is_loaded_once_and_each_import_pins_it() {
     std::fs::write(temp.join("asset.ag"), PUBLISHED_ASSET_APP).expect("asset source written");
     let published = build_file(temp.join("asset.ag"), temp.join("asset")).expect("asset app compiles");
     std::fs::remove_file(temp.join("asset.ag")).expect("asset source removed");
-    let pinned = format!(r#"import "./asset/artifact.json" id "{}";"#, published.id);
+    let pinned = format!(r#"import "./asset/artifact.json" with id "{}";"#, published.id);
     std::fs::write(temp.join("left.ag"), format!("{pinned}\nconst int LEFT = 1;")).expect("left written");
     let root = |right_import: &str| {
         std::fs::write(temp.join("right.ag"), format!("{right_import}\nconst int RIGHT = 1;")).expect("right written");
